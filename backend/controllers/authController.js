@@ -10372,8 +10372,22 @@ exports.resetDatabaseConnection = async (req, res) => {
     if (!trimmedName || typeof trimmedName !== "string") {
       return res.status(400).json({ message: "Invalid or missing name" });
     }
-    if (trimmedIP && !/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(trimmedIP)) {
-      return res.status(400).json({ message: "Invalid IP address format" });
+
+    // Host can be an IPv4 address (124.43.68.188) OR a hostname / DDNS
+    // (asianprinters.dyndns.org). Optional "\instance" is also allowed.
+    const IPV4_REGEX =
+      /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+    const HOSTNAME_REGEX =
+      /^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+    if (
+      trimmedIP &&
+      !IPV4_REGEX.test(trimmedIP) &&
+      !HOSTNAME_REGEX.test(trimmedIP)
+    ) {
+      return res
+        .status(400)
+        .json({ message: "Invalid IP address or hostname format" });
     }
     if (trimmedPort && !/^\d+$/.test(trimmedPort)) {
       return res.status(400).json({ message: "Invalid port" });
@@ -10494,7 +10508,7 @@ exports.resetDatabaseConnection = async (req, res) => {
 
       const userRequest = new mssql.Request(transaction);
       userRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
-      userRequest.input("trimmedIP", mssql.VarChar(20), trimmedIP || "");
+      userRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
       userRequest.input(
         "trimmedPort",
         mssql.VarChar(10),
@@ -10521,7 +10535,7 @@ exports.resetDatabaseConnection = async (req, res) => {
         "Executing Case 2 - Update tb_USERS and tb_SERVER_DETAILS (same CUSTOMERID)",
       );
       const userRequest = new mssql.Request(transaction);
-      userRequest.input("trimmedIP", mssql.VarChar(20), trimmedIP || "");
+      userRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
       userRequest.input(
         "trimmedPort",
         mssql.VarChar(10),
@@ -10572,7 +10586,7 @@ exports.resetDatabaseConnection = async (req, res) => {
       );
 
       const userRequest = new mssql.Request(transaction);
-      userRequest.input("trimmedIP", mssql.VarChar(20), trimmedIP || "");
+      userRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
       userRequest.input(
         "trimmedPort",
         mssql.VarChar(10),
