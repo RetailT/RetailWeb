@@ -7846,12 +7846,11 @@ exports.scan = async (req, res) => {
 
 // product view
 exports.productView = async (req, res) => {
-  let pool;
-
   if (mssql.connected) {
     await mssql.close();
     console.log("✅ Database connection closed successfully");
   }
+
   try {
     const codeData = req.query.data?.trim();
     const name = req.query.inputValue?.trim();
@@ -7863,11 +7862,11 @@ exports.productView = async (req, res) => {
       });
     }
 
-    // 1. Connect to Database Pool
+    // 1. Connect to Database Pool (shared cached pool - do NOT close it)
     const user_ip = String(req.user.ip).trim();
     const user_port = req.user.port.trim();
-    pool = await connectToUserDatabase(user_ip, user_port);
-    if (!pool.connected)
+    const pool = await connectToUserDatabase(user_ip, user_port);
+    if (!pool || !pool.connected)
       return res.status(500).json({ message: "Database connection failed" });
 
     // 2. Helper function to run queries using the pool
@@ -7891,23 +7890,39 @@ exports.productView = async (req, res) => {
 
     // 4. Determine product code
     if (codeData && codeData !== "No result") {
+      // 4a. Barcode / serial link table
       const tableName = status === "T" ? "tb_STOCKRELOAD" : "tb_BARCODELINK";
       const column = status === "T" ? "SERIALNO" : "BARCODE";
       const barcodeResult = await execQuery(
-        `SELECT PRODUCT_CODE FROM [${posback}].dbo.${tableName} WHERE ${column} = @code;`,
+        `SELECT TOP 1 PRODUCT_CODE FROM [${posback}].dbo.${tableName} WHERE LTRIM(RTRIM(${column})) = @code;`,
         { code: codeData },
       );
       if (barcodeResult.recordset.length > 0)
-        productCode = barcodeResult.recordset[0].PRODUCT_CODE;
+        productCode = String(barcodeResult.recordset[0].PRODUCT_CODE).trim();
+
+      // 4b. FALLBACK: typed value is the product code itself (or BARCODE / BARCODE2 in tb_PRODUCT)
+      if (!productCode) {
+        const direct = await execQuery(
+          `SELECT TOP 1 PRODUCT_CODE
+           FROM [${posback}].dbo.tb_PRODUCT
+           WHERE LTRIM(RTRIM(PRODUCT_CODE)) = @code
+              OR LTRIM(RTRIM(BARCODE)) = @code
+              OR LTRIM(RTRIM(BARCODE2)) = @code;`,
+          { code: codeData },
+        );
+        if (direct.recordset.length > 0)
+          productCode = String(direct.recordset[0].PRODUCT_CODE).trim();
+      }
     }
 
+    // 4c. Search by product name
     if (!productCode && name) {
       const productData = await execQuery(
-        `SELECT PRODUCT_CODE FROM [${posback}].dbo.tb_PRODUCT WHERE PRODUCT_NAMELONG = @name`,
+        `SELECT TOP 1 PRODUCT_CODE FROM [${posback}].dbo.tb_PRODUCT WHERE PRODUCT_NAMELONG = @name`,
         { name },
       );
       if (productData.recordset.length > 0)
-        productCode = productData.recordset[0].PRODUCT_CODE;
+        productCode = String(productData.recordset[0].PRODUCT_CODE).trim();
     }
 
     if (!productCode) {
@@ -7927,7 +7942,7 @@ exports.productView = async (req, res) => {
        LEFT JOIN [${posback}].dbo.tb_CATEGORY C ON P.CATCODE = C.CATCODE
        LEFT JOIN [${posback}].dbo.tb_SUBCATEGORY S ON P.SCATCODE = S.SCATCODE
        LEFT JOIN [${posback}].dbo.tb_VENDOR V ON P.VENDORCODE = V.VENDORCODE
-       WHERE P.PRODUCT_CODE = @code`,
+       WHERE LTRIM(RTRIM(P.PRODUCT_CODE)) = @code`,
       { code: productCode },
     );
 
@@ -7940,7 +7955,7 @@ exports.productView = async (req, res) => {
     const stockQty = await execQuery(
       `SELECT PRODUCT_CODE, COMPANY_CODE, ISNULL(SUM(STOCK),0) AS QTY
        FROM ${posback}.dbo.tb_STOCK
-       WHERE (BIN='F' OR BIN IS NULL) AND PRODUCT_CODE=@code
+       WHERE (BIN='F' OR BIN IS NULL) AND LTRIM(RTRIM(PRODUCT_CODE))=@code
        GROUP BY COMPANY_CODE, PRODUCT_CODE`,
       { code: productCode },
     );
@@ -7948,14 +7963,14 @@ exports.productView = async (req, res) => {
     const priceDetails = await execQuery(
       `SELECT PRODUCT_CODE, COMPANY_CODE, COST_PRICE, UNIT_PRICE, WPRICE, MIN_PRICE
        FROM ${posback}.dbo.tb_PRICEDETAILS
-       WHERE PRODUCT_CODE = @code`,
+       WHERE LTRIM(RTRIM(PRODUCT_CODE)) = @code`,
       { code: productCode },
     );
 
     const companyWiseStock = await execQuery(
       `SELECT COMPANY_CODE, SUM(STOCK) AS STOCK
        FROM ${posback}.dbo.tb_STOCK
-       WHERE (BIN='F' OR BIN IS NULL) AND PRODUCT_CODE = @code
+       WHERE (BIN='F' OR BIN IS NULL) AND LTRIM(RTRIM(PRODUCT_CODE)) = @code
        GROUP BY COMPANY_CODE`,
       { code: productCode },
     );
@@ -7964,7 +7979,9 @@ exports.productView = async (req, res) => {
     const companyCodes = stockQty.recordset.map((r) => r.COMPANY_CODE);
     let companies = [];
     if (companyCodes.length > 0) {
-      const formattedCodes = companyCodes.map((c) => `'${c.trim()}'`).join(",");
+      const formattedCodes = companyCodes
+        .map((c) => `'${String(c).trim().replace(/'/g, "''")}'`)
+        .join(",");
       const companyNames = await execQuery(
         `SELECT COMPANY_CODE, COMPANY_NAME 
          FROM ${posback}.dbo.tb_COMPANY
@@ -8002,13 +8019,8 @@ exports.productView = async (req, res) => {
   } catch (error) {
     console.error("❌ Error retrieving product view:", error);
     return res.status(500).json({ message: "Failed to fetch data" });
-  } finally {
-    // 10. Close pool safely
-    if (pool && pool.connected) {
-      await pool.close();
-      console.log("🔒 Database pool connection closed");
-    }
   }
+  // pool is shared/cached - intentionally NOT closed here
 };
 
 // product view page sales
@@ -9821,7 +9833,7 @@ exports.grnprnTableData = async (req, res) => {
   }
 };
 
-// product name
+// product name (+ product code for suggestions)
 exports.productName = async (req, res) => {
   try {
     const user_ip = String(req.user.ip).trim();
@@ -9833,10 +9845,12 @@ exports.productName = async (req, res) => {
     if (!pool || !pool.connected) {
       return res.status(500).json({ message: "Database connection failed" });
     }
+
     const query = `
-  USE [${posback}];
-  SELECT PRODUCT_NAMELONG FROM tb_PRODUCT;
-`;
+      USE [${posback}];
+      SELECT LTRIM(RTRIM(PRODUCT_CODE)) AS PRODUCT_CODE, PRODUCT_NAMELONG
+      FROM tb_PRODUCT;
+    `;
 
     const result = await pool.request().query(query);
 

@@ -43,6 +43,10 @@ function App() {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [names, setNames] = useState([]);
 
+  const [codes, setCodes] = useState([]); // [{ code, name }]
+  const [filteredCodeSuggestions, setFilteredCodeSuggestions] = useState([]);
+  const [showCodeSuggestions, setShowCodeSuggestions] = useState(false);
+
   const getCameraStream = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -99,15 +103,20 @@ function App() {
         }
       );
       if (response.data.message === "Product names found") {
-        const productNames = response.data.names.map(
-          (item) => item.PRODUCT_NAMELONG
+        const items = response.data.names || [];
+        setNames(items.map((item) => item.PRODUCT_NAMELONG));
+        setCodes(
+          items
+            .filter((item) => item.PRODUCT_CODE)
+            .map((item) => ({
+              code: String(item.PRODUCT_CODE).trim(),
+              name: item.PRODUCT_NAMELONG,
+            }))
         );
-        setNames(productNames);
-      }
-      else{
+      } else {
         setDisable(false);
         setAlert({ message: response.data.message || "Error Occured", type: "error" });
-      setTimeout(() => setAlert(null), 3000);
+        setTimeout(() => setAlert(null), 3000);
       }
     } catch (err) {
       setAlert({
@@ -137,6 +146,28 @@ function App() {
     setInputValue(name);
     setShowSuggestions(false);
     requestData("", code, name);
+  };
+
+    const handleCodeChange = (e) => {
+    const value = e.target.value;
+    setCode(value);
+
+  const v = value.trim().toLowerCase();
+    if (v.length > 0) {
+      const filtered = codes
+        .filter((item) => item.code.toLowerCase().startsWith(v))
+        .slice(0, 20); // max 20 suggestions
+      setFilteredCodeSuggestions(filtered);
+      setShowCodeSuggestions(true);
+    } else {
+      setShowCodeSuggestions(false);
+    }
+  };
+
+  const handleCodeSelect = (item) => {
+    setCode(item.code);
+    setShowCodeSuggestions(false);
+    requestData("", item.code, "");
   };
 
   const handleDateChange = (dates) => {
@@ -539,16 +570,38 @@ function App() {
                     onSubmit={handleSubmit}
                     className="flex flex-col sm:flex-row sm:items-center justify-center sm:space-x-2 space-y-3 sm:space-y-0 w-full sm:w-auto"
                   >
-                    {/* Code Input */}
-                    <input
-                      type="text"
-                      id="code"
-                      ref={codeRef}
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      className="px-3 py-2 w-full sm:w-64 bg-gray-100 border border-gray-300 rounded-md text-gray-700 focus:outline-none text-sm"
-                      placeholder="Enter Product Code"
-                    />
+                  
+                  {/* Code Input + suggestions */}
+                    <div className="relative w-full sm:w-64">
+                      <input
+                        type="text"
+                        id="code"
+                        ref={codeRef}
+                        value={code}
+                        onChange={handleCodeChange}
+                        onBlur={() =>
+                          setTimeout(() => setShowCodeSuggestions(false), 150)
+                        }
+                        onFocus={() => code && setShowCodeSuggestions(true)}
+                        autoComplete="off"
+                        className="px-3 py-2 w-full bg-gray-100 border border-gray-300 rounded-md text-gray-700 focus:outline-none text-sm"
+                        placeholder="Enter Product Code"
+                      />
+                      {showCodeSuggestions && filteredCodeSuggestions.length > 0 && (
+                        <ul className="absolute z-10 w-full bg-white border border-gray-300 rounded-md mt-1 shadow-md max-h-60 overflow-y-auto">
+                          {filteredCodeSuggestions.map((item, index) => (
+                            <li
+                              key={index}
+                              onClick={() => handleCodeSelect(item)}
+                              className="p-2 hover:bg-gray-100 cursor-pointer text-sm"
+                            >
+                              <span className="font-semibold">{item.code}</span>
+                              <span className="text-gray-500"> - {item.name}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
 
                     {/* Autocomplete Input */}
                     <div className="relative w-full sm:w-64">
