@@ -3003,9 +3003,9 @@ exports.reportData = async (req, res) => {
   }
 };
 
-// Sales report data
+// Sales report data (uses vw_SALES_COMPARISON, loads EXACTLY the selected date range)
 exports.salesReportData = async (req, res) => {
-  let pool = null;
+  let transaction = null;
 
   try {
     // 1. Token validation
@@ -3016,20 +3016,15 @@ exports.salesReportData = async (req, res) => {
         .json({ message: "Invalid or missing authorization token" });
     }
 
-    const token = authHeader.split(" ")[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const username = decoded.username;
+    let decoded;
+    try {
+      decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+    } catch (e) {
+      return res.status(401).json({ message: "Invalid or expired token" });
+    }
 
     // 2. Parse query parameters
-    let { fromDate, toDate, selectedOptions, months } = req.query;
-
-    console.log("📋 Query Parameters:", {
-      fromDate,
-      toDate,
-      selectedOptions,
-      months,
-      username,
-    });
+    const { fromDate, toDate, selectedOptions, months } = req.query;
 
     if (!fromDate || !toDate) {
       return res.status(200).json({
@@ -3042,7 +3037,7 @@ exports.salesReportData = async (req, res) => {
     if (typeof selectedOptions === "string") {
       companyCodes = selectedOptions
         .split(",")
-        .map((code) => code.trim())
+        .map((c) => c.trim())
         .filter(Boolean);
     }
 
@@ -3050,107 +3045,151 @@ exports.salesReportData = async (req, res) => {
       return res.status(400).json({ message: "No company codes provided" });
     }
 
-    // 3. Establish database connection
-    if (mssql.connected) {
-      await mssql.close();
-      console.log("✅ Closed previous global connection");
+    if (!companyCodes.every((c) => /^[a-zA-Z0-9]+$/.test(c))) {
+      return res
+        .status(400)
+        .json({ message: "Invalid characters in company codes" });
+    }
+    const companyCodesList = companyCodes.map((c) => `'${c}'`).join(",");
+
+    // 3. Exact date range (YYYY-MM-DD)
+    const normDate = (v) => {
+      const s = String(v).trim();
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+      const d = new Date(s);
+      if (isNaN(d.getTime())) return null;
+      return d.toISOString().slice(0, 10);
+    };
+
+    let fromStr = normDate(fromDate);
+    let toStr = normDate(toDate);
+
+    if (
+      !fromStr ||
+      !toStr ||
+      isNaN(new Date(`${fromStr}T00:00:00Z`).getTime()) ||
+      isNaN(new Date(`${toStr}T00:00:00Z`).getTime())
+    ) {
+      return res.status(400).json({ message: "Invalid date format" });
     }
 
+    // from > to  ->  swap
+    if (fromStr > toStr) [fromStr, toStr] = [toStr, fromStr];
+
+    // View range: fromStr (inclusive) .. day after toStr (exclusive)
+    const nextDay = new Date(`${toStr}T00:00:00Z`);
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const toExclusiveStr = nextDay.toISOString().slice(0, 10);
+
+    // YYYYMMDD format -> does not depend on SQL Server language settings.
+    // Values come from validated dates only -> no SQL injection risk.
+    const viewFrom = fromStr.replace(/-/g, "");
+    const viewTo = toExclusiveStr.replace(/-/g, "");
+
+    const startYear = parseInt(fromStr.slice(0, 4), 10);
+    const endYear = parseInt(toStr.slice(0, 4), 10);
+
+    // year*100 + month  (e.g. 202403) -> used to hide months outside the range
+    const fromYM = startYear * 100 + parseInt(fromStr.slice(5, 7), 10);
+    const toYM = endYear * 100 + parseInt(toStr.slice(5, 7), 10);
+
+    // 4. Month filter (default = all 12)
+    const monthNames = [
+      "", "January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December",
+    ];
+
+    let monthNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    if (months && String(months).trim() !== "") {
+      const parsed = String(months)
+        .split(",")
+        .map((m) => parseInt(m.trim(), 10))
+        .filter((n) => !isNaN(n) && n >= 1 && n <= 12);
+      if (parsed.length > 0) monthNumbers = [...new Set(parsed)];
+    }
+    const monthValues = monthNumbers
+      .map((n) => `(${n}, '${monthNames[n]}')`)
+      .join(",");
+
+    // 5. Connect (shared cached pool - do NOT close it)
     const user_ip = String(req.user?.ip || "").trim();
-    const user_port = req.user?.port?.trim() || "";
-    pool = await connectToUserDatabase(user_ip, user_port);
+    const user_port = String(req.user?.port || "").trim();
+    const pool = await connectToUserDatabase(user_ip, user_port);
 
     if (!pool || !pool.connected) {
       return res.status(500).json({ message: "Database connection failed" });
     }
 
-    console.log("✅ Connected to user database");
+    // safe username for the REPUSER literal inside the view
+    const safeUser = String(decoded.username || "").replace(
+      /[^A-Za-z0-9_.-]/g,
+      "",
+    );
 
-    // 4. Get year range
-    const fromYear = new Date(fromDate).getFullYear();
-    const toYear = new Date(toDate).getFullYear();
+    // 6. Everything in ONE transaction + applock, so two users can't
+    //    drop/create the shared view at the same time
+    transaction = pool.transaction();
+    await transaction.begin();
 
-    if (isNaN(fromYear) || isNaN(toYear)) {
-      return res.status(400).json({ message: "Invalid date format" });
-    }
+    await transaction.request().query(`
+      DECLARE @r INT;
+      EXEC @r = sp_getapplock
+        @Resource = 'vw_SALES_COMPARISON',
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 30000;
+      IF @r < 0 RAISERROR('Could not get lock for sales comparison view', 16, 1);
+    `);
 
-    console.log("📅 Year Range:", { fromYear, toYear });
+    // 6a. (Re)create the view for the EXACT selected date range only
+    await transaction.request().query(`
+      USE [${rtweb}];
+      IF OBJECT_ID('dbo.vw_SALES_COMPARISON', 'V') IS NOT NULL
+          DROP VIEW dbo.vw_SALES_COMPARISON;
 
-    // Safe company codes list (SQL injection safe) - trimmed to match view's padded CHAR column
-    const companyCodesList = companyCodes
-      .map((c) => `'${c.replace(/'/g, "''")}'`)
-      .join(",");
+      EXEC('CREATE VIEW dbo.vw_SALES_COMPARISON AS
+        SELECT 
+            DATENAME(MONTH, S.SALESDATE) AS MONTH,
+            YEAR(S.SALESDATE) AS YEAR,
+            SUM(
+                CASE 
+                    WHEN S.ID = ''SL'' THEN S.Amount 
+                    WHEN S.ID IN (''RF'', ''SD'') THEN -S.Amount 
+                    ELSE 0 
+                END
+            ) AS NETSALES,
+            S.COMPANY_CODE,
+            C.COMPANY_NAME,
+            ''${safeUser}'' AS REPUSER
+        FROM ${posback}.dbo.tb_SALES AS S
+        INNER JOIN ${posback}.dbo.tb_COMPANY AS C ON S.COMPANY_CODE = C.COMPANY_CODE
+        WHERE 
+            S.SALESDATE >= ''${viewFrom}''
+            AND S.SALESDATE < ''${viewTo}''
+            AND (S.ID = ''SL'' OR S.ID = ''RF'' OR S.ID = ''SLF'' OR S.ID = ''RFF'')
+            AND (S.TYPE <> ''G'' AND S.TYPE <> ''U'')
+        GROUP BY 
+            YEAR(S.SALESDATE),
+            MONTH(S.SALESDATE),
+            DATENAME(MONTH, S.SALESDATE),
+            S.COMPANY_CODE,
+            C.COMPANY_NAME;
+      ');
+    `);
 
-    // 5. Optional month filter + dynamic Months CTE
-    // NOTE: vw_SALES_COMPARISON.MONTH stores the month NAME (e.g. 'January'), not a number.
-    let monthsCTE = `
-      Months AS (
-        SELECT 1 AS MonthNo, 'January'   AS MonthName UNION ALL
-        SELECT 2, 'February'  UNION ALL
-        SELECT 3, 'March'     UNION ALL
-        SELECT 4, 'April'     UNION ALL
-        SELECT 5, 'May'       UNION ALL
-        SELECT 6, 'June'      UNION ALL
-        SELECT 7, 'July'      UNION ALL
-        SELECT 8, 'August'    UNION ALL
-        SELECT 9, 'September' UNION ALL
-        SELECT 10,'October'   UNION ALL
-        SELECT 11,'November'  UNION ALL
-        SELECT 12,'December'
-      )
-    `;
-
-    if (months && months.trim() !== "") {
-      const monthNumbers = months
-        .split(",")
-        .map((m) => parseInt(m.trim(), 10))
-        .filter((n) => !isNaN(n) && n >= 1 && n <= 12);
-
-      if (monthNumbers.length > 0) {
-        const names = [
-          "",
-          "January",
-          "February",
-          "March",
-          "April",
-          "May",
-          "June",
-          "July",
-          "August",
-          "September",
-          "October",
-          "November",
-          "December",
-        ];
-
-        const monthValues = monthNumbers
-          .map((num) => `(${num}, '${names[num]}')`)
-          .join(",\n          ");
-
-        monthsCTE = `
-          Months AS (
-            SELECT MonthNo, MonthName 
-            FROM (VALUES 
-              ${monthValues}
-            ) AS m(MonthNo, MonthName)
-          )
-        `;
-
-        console.log("📅 Selected months only:", monthNumbers.join(", "));
-      }
-    }
-
-    // 6. Build and execute query
-    // Fixed to match actual vw_SALES_COMPARISON columns: YEAR, MONTH (name), COMPANY_CODE, NETSALES
+    // 6b. Read from the view (full db name!)
+    //     Only months that fall inside the selected range are returned
     const salesQuery = `
       WITH Years AS (
-        SELECT year = @fromYear
+        SELECT year = @startYear
         UNION ALL
-        SELECT year + 1
-        FROM Years
-        WHERE year < @toYear
+        SELECT year + 1 FROM Years WHERE year < @endYear
       ),
-      ${monthsCTE}
+      Months AS (
+        SELECT MonthNo, MonthName
+        FROM (VALUES ${monthValues}) AS m(MonthNo, MonthName)
+      )
       SELECT 
         y.year,
         m.MonthName AS month,
@@ -3159,58 +3198,50 @@ exports.salesReportData = async (req, res) => {
         COUNT(vw.NETSALES) AS record_count
       FROM Years y
       CROSS JOIN Months m
-      LEFT JOIN vw_SALES_COMPARISON vw
+      LEFT JOIN [${rtweb}].dbo.vw_SALES_COMPARISON vw
         ON vw.YEAR  = y.year
-        AND vw.MONTH = m.MonthName
-        AND RTRIM(LTRIM(vw.COMPANY_CODE)) IN (${companyCodesList})
+       AND vw.MONTH = m.MonthName
+       AND RTRIM(LTRIM(vw.COMPANY_CODE)) IN (${companyCodesList})
+      WHERE (y.year * 100 + m.MonthNo) BETWEEN ${fromYM} AND ${toYM}
       GROUP BY y.year, m.MonthNo, m.MonthName
       ORDER BY y.year, m.MonthNo
       OPTION (MAXRECURSION 100);
     `;
 
-    console.log("🔍 Executing sales query...");
-
-    const request = pool.request();
-    request.input("fromYear", mssql.Int, fromYear);
-    request.input("toYear", mssql.Int, toYear);
+    const request = transaction.request();
+    request.timeout = 60000;
+    request.input("startYear", mssql.Int, startYear);
+    request.input("endYear", mssql.Int, endYear);
 
     const result = await request.query(salesQuery);
 
+    await transaction.commit(); // also releases the applock
+    transaction = null;
+
     const records = result.recordset || [];
 
-    console.log(`✅ Sales data fetched: ${records.length} records`);
-
-    if (records.length > 0) {
-      console.log("📊 Sample data:", records.slice(0, 3));
-    }
-
-    // 7. Send successful response
     return res.status(200).json({
       success: true,
       message:
         records.length > 0
           ? "Sales data retrieved successfully"
-          : "No sales data found in the selected period (showing zeros)",
+          : "No sales data found in the selected period",
       tableRecords: records,
     });
   } catch (error) {
     console.error("❌ Unhandled error in salesReportData:", error);
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch (e) {}
+    }
     return res.status(500).json({
       success: false,
       message: "Failed to load sales report",
       error: error.message,
     });
-  } finally {
-    // Clean up connection safely
-    if (pool && pool.connected) {
-      try {
-        await pool.close();
-        console.log("✅ Database connection closed");
-      } catch (closeErr) {
-        console.error("Error closing pool:", closeErr);
-      }
-    }
   }
+  // pool is shared/cached - intentionally NOT closed here
 };
 
 exports.loadingDashboard = async (req, res) => {
