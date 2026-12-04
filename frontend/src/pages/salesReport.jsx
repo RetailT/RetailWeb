@@ -18,6 +18,7 @@ const SalesReportDashboard = () => {
   const [disable, setDisable] = useState(true);
   const [alert, setAlert] = useState(null);
   const [selectedDates, setSelectedDates] = useState({});
+  const [allDates, setAllDates] = useState(false);
   const [selectedCompanies, setSelectedCompanies] = useState([]);
   const [selectedMonths, setSelectedMonths] = useState([]);
   const [submitted, setSubmitted] = useState(false);
@@ -97,8 +98,11 @@ const SalesReportDashboard = () => {
   };
 
   const fetchSalesData = async () => {
-    if (!newFromDate || !newToDate) {
-      setAlert({ message: "Please select a valid date range", type: "error" });
+    if (!allDates && (!newFromDate || !newToDate)) {
+      setAlert({
+        message: "Please select a date range or tick 'All Dates'",
+        type: "error",
+      });
       return;
     }
 
@@ -111,14 +115,24 @@ const SalesReportDashboard = () => {
     setAlert(null);
 
     try {
+      const params = {
+        selectedOptions: selectedCompanies.map((opt) => opt.code).join(","),
+        months:
+          selectedMonths.length > 0
+            ? selectedMonths.map((m) => m.code).join(",")
+            : undefined,
+      };
+
+      if (allDates) {
+        params.allDates = true;
+      } else {
+        params.fromDate = newFromDate;
+        params.toDate = newToDate;
+      }
+
       const response = await axios.get(`${process.env.REACT_APP_BACKEND_URL}sales-report-data`, {
         headers: { Authorization: `Bearer ${token}` },
-        params: {
-          fromDate: newFromDate,
-          toDate: newToDate,
-          selectedOptions: selectedCompanies.map(opt => opt.code).join(","),
-          months: selectedMonths.length > 0 ? selectedMonths.map(m => m.code).join(",") : undefined,
-        },
+        params,
       });
 
       const tableData = response.data.tableRecords || [];
@@ -169,19 +183,19 @@ const SalesReportDashboard = () => {
       monthTotals[monthName] += total;
     });
 
-    const years = [...new Set(rawData.map(r => r.year))].sort((a, b) => a - b);
+    const years = [...new Set(rawData.map((r) => r.year))].sort((a, b) => a - b);
     const headers = ["MONTH", ...years];
 
     const monthOrder = [
       "January", "February", "March", "April", "May", "June",
-      "July", "August", "September", "October", "November", "December"
+      "July", "August", "September", "October", "November", "December",
     ];
 
     const rows = monthOrder
-      .filter(month => grouped[month])
-      .map(month => {
+      .filter((month) => grouped[month])
+      .map((month) => {
         const row = [month];
-        years.forEach(year => {
+        years.forEach((year) => {
           row.push(grouped[month][year] || "0.00");
         });
         return row;
@@ -190,8 +204,8 @@ const SalesReportDashboard = () => {
     setTableHeadings(headers);
     setTableRecords(rows);
 
-    const chartLabels = monthOrder.filter(month => monthTotals[month] !== undefined);
-    const chartData = chartLabels.map(month => monthTotals[month].toFixed(2));
+    const chartLabels = monthOrder.filter((month) => monthTotals[month] !== undefined);
+    const chartData = chartLabels.map((month) => monthTotals[month].toFixed(2));
 
     setMonthlyAmountLabels(chartLabels);
     setMonthlyAmountData(chartData);
@@ -205,17 +219,27 @@ const SalesReportDashboard = () => {
     setMonthlyAmountData([]);
     setMonthlyAmountLabels([]);
     setAlert(null);
-  }, [selectedDates, selectedCompanies, selectedMonths]);
+  }, [selectedDates, allDates, selectedCompanies, selectedMonths]);
 
   useEffect(() => {
     if (token) {
       fetchCompanies();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  const handleAllDatesChange = (e) => {
+    const checked = e.target.checked;
+    setAllDates(checked);
+    if (checked) setSelectedDates({});
+  };
+
   const handleSubmit = () => {
-    if (!newFromDate || !newToDate) {
-      setAlert({ message: "Please select a date range", type: "error" });
+    if (!allDates && (!newFromDate || !newToDate)) {
+      setAlert({
+        message: "Please select a date range or tick 'All Dates'",
+        type: "error",
+      });
       return;
     }
 
@@ -239,8 +263,7 @@ const SalesReportDashboard = () => {
 
   const isSubmitDisabled =
     disable ||
-    !newFromDate ||
-    !newToDate ||
+    (!allDates && (!newFromDate || !newToDate)) ||
     selectedCompanies.length === 0;
 
   return (
@@ -262,9 +285,29 @@ const SalesReportDashboard = () => {
               <div className="flex flex-col flex-wrap items-stretch gap-4 lg:flex-row lg:items-end lg:justify-between">
                 {/* Left: filters */}
                 <div className="flex flex-col flex-wrap w-full gap-4 min-w-0 sm:flex-row sm:items-end lg:w-auto">
-                  {/* Date Picker */}
+                  {/* Date Picker / All Dates */}
                   <div className="w-full min-w-0 sm:w-auto">
-                    <DatePicker label="Select Date Range:" onDateChange={setSelectedDates} />
+                    {!allDates ? (
+                      <DatePicker label="Select Date Range:" onDateChange={setSelectedDates} />
+                    ) : (
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700">
+                          Date Range:
+                        </label>
+                        <div className="p-2 mt-1 text-sm font-semibold text-gray-800 bg-white border border-gray-300 rounded-md shadow-sm">
+                          All Dates (all available data)
+                        </div>
+                      </div>
+                    )}
+                    <label className="flex items-center gap-2 mt-2 text-sm font-medium text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allDates}
+                        onChange={handleAllDatesChange}
+                        className="w-4 h-4 accent-black"
+                      />
+                      All Dates (no date range)
+                    </label>
                   </div>
 
                   {/* Company */}
@@ -275,7 +318,7 @@ const SalesReportDashboard = () => {
                     <MultiSelectDropdown
                       options={
                         userData
-                          ? userData.map(c => ({
+                          ? userData.map((c) => ({
                               code: c.COMPANY_CODE.trim(),
                               name: c.COMPANY_NAME.trim(),
                             }))
@@ -328,7 +371,7 @@ const SalesReportDashboard = () => {
             <div className="p-6 mt-6 bg-white rounded-md shadow-md text-center">
               <h2 className="text-2xl font-bold">Sales Report</h2>
               <p className="mt-2 font-medium">
-                Date: {newFromDate || "—"} – {newToDate || "—"}
+                Date: {allDates ? "All Dates" : `${newFromDate || "—"} – ${newToDate || "—"}`}
               </p>
             </div>
           )}

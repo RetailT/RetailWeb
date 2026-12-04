@@ -3003,7 +3003,9 @@ exports.reportData = async (req, res) => {
   }
 };
 
-// Sales report data (uses vw_SALES_COMPARISON, loads EXACTLY the selected date range)
+// Sales report data (uses vw_SALES_COMPARISON)
+//   * allDates=true  -> ALL sales data (no date filter) for selected companies / months
+//   * otherwise      -> EXACTLY the selected fromDate..toDate range
 exports.salesReportData = async (req, res) => {
   let transaction = null;
 
@@ -3025,8 +3027,9 @@ exports.salesReportData = async (req, res) => {
 
     // 2. Parse query parameters
     const { fromDate, toDate, selectedOptions, months } = req.query;
+    const allDates = String(req.query.allDates || "").toLowerCase() === "true";
 
-    if (!fromDate || !toDate) {
+    if (!allDates && (!fromDate || !toDate)) {
       return res.status(200).json({
         message: "No date range selected",
         tableRecords: [],
@@ -3052,47 +3055,56 @@ exports.salesReportData = async (req, res) => {
     }
     const companyCodesList = companyCodes.map((c) => `'${c}'`).join(",");
 
-    // 3. Exact date range (YYYY-MM-DD)
-    const normDate = (v) => {
-      const s = String(v).trim();
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-      if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-      const d = new Date(s);
-      if (isNaN(d.getTime())) return null;
-      return d.toISOString().slice(0, 10);
-    };
+    // 3. Date range (only when NOT allDates)
+    let viewDateFilter = ""; // no filter = all data
+    let startYear = null;
+    let endYear = null;
+    let fromYM = 0;
+    let toYM = 999999;
 
-    let fromStr = normDate(fromDate);
-    let toStr = normDate(toDate);
+    if (!allDates) {
+      const normDate = (v) => {
+        const s = String(v).trim();
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+        if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+        const d = new Date(s);
+        if (isNaN(d.getTime())) return null;
+        return d.toISOString().slice(0, 10);
+      };
 
-    if (
-      !fromStr ||
-      !toStr ||
-      isNaN(new Date(`${fromStr}T00:00:00Z`).getTime()) ||
-      isNaN(new Date(`${toStr}T00:00:00Z`).getTime())
-    ) {
-      return res.status(400).json({ message: "Invalid date format" });
+      let fromStr = normDate(fromDate);
+      let toStr = normDate(toDate);
+
+      if (
+        !fromStr ||
+        !toStr ||
+        isNaN(new Date(`${fromStr}T00:00:00Z`).getTime()) ||
+        isNaN(new Date(`${toStr}T00:00:00Z`).getTime())
+      ) {
+        return res.status(400).json({ message: "Invalid date format" });
+      }
+
+      // from > to -> swap
+      if (fromStr > toStr) [fromStr, toStr] = [toStr, fromStr];
+
+      // fromStr (inclusive) .. day after toStr (exclusive)
+      const nextDay = new Date(`${toStr}T00:00:00Z`);
+      nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+      const toExclusiveStr = nextDay.toISOString().slice(0, 10);
+
+      // YYYYMMDD -> independent of SQL Server language settings.
+      // Values come from validated dates only -> no SQL injection risk.
+      const viewFrom = fromStr.replace(/-/g, "");
+      const viewTo = toExclusiveStr.replace(/-/g, "");
+
+      // doubled quotes because this goes inside EXEC('...')
+      viewDateFilter = `S.SALESDATE >= ''${viewFrom}'' AND S.SALESDATE < ''${viewTo}'' AND`;
+
+      startYear = parseInt(fromStr.slice(0, 4), 10);
+      endYear = parseInt(toStr.slice(0, 4), 10);
+      fromYM = startYear * 100 + parseInt(fromStr.slice(5, 7), 10);
+      toYM = endYear * 100 + parseInt(toStr.slice(5, 7), 10);
     }
-
-    // from > to  ->  swap
-    if (fromStr > toStr) [fromStr, toStr] = [toStr, fromStr];
-
-    // View range: fromStr (inclusive) .. day after toStr (exclusive)
-    const nextDay = new Date(`${toStr}T00:00:00Z`);
-    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-    const toExclusiveStr = nextDay.toISOString().slice(0, 10);
-
-    // YYYYMMDD format -> does not depend on SQL Server language settings.
-    // Values come from validated dates only -> no SQL injection risk.
-    const viewFrom = fromStr.replace(/-/g, "");
-    const viewTo = toExclusiveStr.replace(/-/g, "");
-
-    const startYear = parseInt(fromStr.slice(0, 4), 10);
-    const endYear = parseInt(toStr.slice(0, 4), 10);
-
-    // year*100 + month  (e.g. 202403) -> used to hide months outside the range
-    const fromYM = startYear * 100 + parseInt(fromStr.slice(5, 7), 10);
-    const toYM = endYear * 100 + parseInt(toStr.slice(5, 7), 10);
 
     // 4. Month filter (default = all 12)
     const monthNames = [
@@ -3121,14 +3133,12 @@ exports.salesReportData = async (req, res) => {
       return res.status(500).json({ message: "Database connection failed" });
     }
 
-    // safe username for the REPUSER literal inside the view
     const safeUser = String(decoded.username || "").replace(
       /[^A-Za-z0-9_.-]/g,
       "",
     );
 
-    // 6. Everything in ONE transaction + applock, so two users can't
-    //    drop/create the shared view at the same time
+    // 6. ONE transaction + applock, so two users can't drop/create the shared view together
     transaction = pool.transaction();
     await transaction.begin();
 
@@ -3142,7 +3152,7 @@ exports.salesReportData = async (req, res) => {
       IF @r < 0 RAISERROR('Could not get lock for sales comparison view', 16, 1);
     `);
 
-    // 6a. (Re)create the view for the EXACT selected date range only
+    // 6a. (Re)create the view (selected range, or ALL data when allDates)
     await transaction.request().query(`
       USE [${rtweb}];
       IF OBJECT_ID('dbo.vw_SALES_COMPARISON', 'V') IS NOT NULL
@@ -3165,9 +3175,8 @@ exports.salesReportData = async (req, res) => {
         FROM ${posback}.dbo.tb_SALES AS S
         INNER JOIN ${posback}.dbo.tb_COMPANY AS C ON S.COMPANY_CODE = C.COMPANY_CODE
         WHERE 
-            S.SALESDATE >= ''${viewFrom}''
-            AND S.SALESDATE < ''${viewTo}''
-            AND (S.ID = ''SL'' OR S.ID = ''RF'' OR S.ID = ''SLF'' OR S.ID = ''RFF'')
+            ${viewDateFilter}
+            (S.ID = ''SL'' OR S.ID = ''RF'' OR S.ID = ''SLF'' OR S.ID = ''RFF'')
             AND (S.TYPE <> ''G'' AND S.TYPE <> ''U'')
         GROUP BY 
             YEAR(S.SALESDATE),
@@ -3178,8 +3187,33 @@ exports.salesReportData = async (req, res) => {
       ');
     `);
 
-    // 6b. Read from the view (full db name!)
-    //     Only months that fall inside the selected range are returned
+    // 6b. allDates -> find the first / last year that has data for these companies
+    if (allDates) {
+      const yearRes = await transaction.request().query(`
+        SELECT MIN(vw.YEAR) AS minYear, MAX(vw.YEAR) AS maxYear
+        FROM [${rtweb}].dbo.vw_SALES_COMPARISON vw
+        WHERE RTRIM(LTRIM(vw.COMPANY_CODE)) IN (${companyCodesList})
+      `);
+
+      const minYear = Number(yearRes.recordset[0]?.minYear);
+      const maxYear = Number(yearRes.recordset[0]?.maxYear);
+
+      if (!minYear || !maxYear) {
+        await transaction.commit();
+        transaction = null;
+        return res.status(200).json({
+          success: true,
+          message: "No sales data found",
+          tableRecords: [],
+        });
+      }
+
+      startYear = minYear;
+      endYear = maxYear;
+    }
+
+    // 6c. Read from the view (full db name!)
+    //     allDates -> only months that really have data (no empty zero rows)
     const salesQuery = `
       WITH Years AS (
         SELECT year = @startYear
@@ -3204,12 +3238,13 @@ exports.salesReportData = async (req, res) => {
        AND RTRIM(LTRIM(vw.COMPANY_CODE)) IN (${companyCodesList})
       WHERE (y.year * 100 + m.MonthNo) BETWEEN ${fromYM} AND ${toYM}
       GROUP BY y.year, m.MonthNo, m.MonthName
+      ${allDates ? "HAVING COUNT(vw.NETSALES) > 0" : ""}
       ORDER BY y.year, m.MonthNo
-      OPTION (MAXRECURSION 100);
+      OPTION (MAXRECURSION 1000);
     `;
 
     const request = transaction.request();
-    request.timeout = 60000;
+    request.timeout = 120000;
     request.input("startYear", mssql.Int, startYear);
     request.input("endYear", mssql.Int, endYear);
 
