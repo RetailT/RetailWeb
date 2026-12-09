@@ -32,7 +32,7 @@ import SalesReportDashboard from "./pages/salesReport";
 import Report from "./pages/reportInvoice";
 import Scan from "./pages/scan";
 import Reset from "./pages/reset";
-import Profile from "./pages/profile";
+import Profile from "./pages/profile"; // RTPOS Dashboard
 import ProductView from "./pages/productView";
 import Home from "./pages/home";
 import ProtectedRoute from "./ProtectedRoute";
@@ -55,6 +55,7 @@ function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/profile" element={<ProtectedRoute> <Profile /> </ProtectedRoute>}/>
+        <Route path="/dashboard" element={<ProtectedRoute> <Profile /> </ProtectedRoute>}/>
         <Route path="/reset" element={<ProtectedRoute> <Reset /> </ProtectedRoute>}/>
         <Route path="/scan" element={<ProtectedRoute> <Scan /> </ProtectedRoute>}/>
         <Route path="/company-dashboard" element={<ProtectedRoute> <SalesDashboard /> </ProtectedRoute>}/>
@@ -69,14 +70,14 @@ function App() {
         <Route path="/hourly-report-dashboard" element={<ProtectedRoute> <HourlyReportDashboard /> </ProtectedRoute>}/>
         <Route path="/sales-comparison" element={<ProtectedRoute> <SalseComparison /> </ProtectedRoute>}/>
         <Route path="/sales-report" element={<ProtectedRoute> <SalesReportDashboard /> </ProtectedRoute>}/>
-        <Route path="/sync-databases" element={<ProtectedRoute> <SyncDatabase /> </ProtectedRoute>}/> 
-        <Route path="/product-view" element={<ProtectedRoute> <ProductView /> </ProtectedRoute>}/> 
-        <Route path="/color-size-sales-department" element={<ProtectedRoute> <ColorSizeSalesDepartment /> </ProtectedRoute>}/>   
-        <Route path="/color-size-sales-category" element={<ProtectedRoute> <ColorSizeSalesCategory /> </ProtectedRoute>}/>  
+        <Route path="/sync-databases" element={<ProtectedRoute> <SyncDatabase /> </ProtectedRoute>}/>
+        <Route path="/product-view" element={<ProtectedRoute> <ProductView /> </ProtectedRoute>}/>
+        <Route path="/color-size-sales-department" element={<ProtectedRoute> <ColorSizeSalesDepartment /> </ProtectedRoute>}/>
+        <Route path="/color-size-sales-category" element={<ProtectedRoute> <ColorSizeSalesCategory /> </ProtectedRoute>}/>
         <Route path="/color-size-sales-subcategory" element={<ProtectedRoute> <ColorSizeSalesSubCategory /> </ProtectedRoute>}/>
-        <Route path="/color-size-sales-vendor" element={<ProtectedRoute> <ColorSizeSalesVendor /> </ProtectedRoute>}/>  
-        <Route path="/color-size-sales-product" element={<ProtectedRoute> <ColorSizeSalesProduct /> </ProtectedRoute>}/>   
-        <Route path="/color-size-stock-product" element={<ProtectedRoute> <ColorSizeStockProduct /> </ProtectedRoute>}/> 
+        <Route path="/color-size-sales-vendor" element={<ProtectedRoute> <ColorSizeSalesVendor /> </ProtectedRoute>}/>
+        <Route path="/color-size-sales-product" element={<ProtectedRoute> <ColorSizeSalesProduct /> </ProtectedRoute>}/>
+        <Route path="/color-size-stock-product" element={<ProtectedRoute> <ColorSizeStockProduct /> </ProtectedRoute>}/>
         <Route path="/color-size-stock-department" element={<ProtectedRoute> <ColorSizeStockDepartment /> </ProtectedRoute>}/>
         <Route path="/color-size-stock-category" element={<ProtectedRoute> <ColorSizeStockCategory /> </ProtectedRoute>}/>
         <Route path="/color-size-stock-subcategory" element={<ProtectedRoute> <ColorSizeStockSubCategory /> </ProtectedRoute>}/>
@@ -87,8 +88,8 @@ function App() {
         <Route path="/stock-wise-sub-category" element={<ProtectedRoute> <StockWiseSubCategory /> </ProtectedRoute>}/>
         <Route path="/stock-wise-vendor" element={<ProtectedRoute> <StockWiseVendor /> </ProtectedRoute>}/>
         <Route path="/cashier-controller" element={<ProtectedRoute> <CashierController /> </ProtectedRoute>}/>
-        <Route path="/dayend" element={<ProtectedRoute><Dayend /></ProtectedRoute>} />
-        <Route path="/invoice-template-designer" element={<ProtectedRoute><InvoiceTemplateDesigner /></ProtectedRoute>} />
+        <Route path="/dayend" element={<ProtectedRoute> <Dayend /> </ProtectedRoute>}/>
+        <Route path="/invoice-template-designer" element={<ProtectedRoute> <InvoiceTemplateDesigner /> </ProtectedRoute>}/>
       </Routes>
     </Router>
     </AuthProvider>

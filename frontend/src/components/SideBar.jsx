@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from "react";
-// import axios from "axios";
-import { FaChevronDown, FaUserCog, FaUserShield } from "react-icons/fa";
-import { MdManageAccounts, MdSpaceDashboard } from "react-icons/md";
-import { MdCalculate } from "react-icons/md";
+import { FaChevronDown, FaUserShield } from "react-icons/fa";
+import { MdManageAccounts, MdSpaceDashboard, MdCalculate } from "react-icons/md";
 import { FaCartFlatbed } from "react-icons/fa6";
 import { IoMdColorPalette } from "react-icons/io";
 import { NavLink } from "react-router-dom";
 import { jwtDecode } from "jwt-decode";
+
+// RTPOS Dashboard (profile.jsx) load wena route eka (App.jsx eke tyena path ekata samana wenna one)
+const DASHBOARD_ROUTE = "/dashboard";
 
 const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
   const [adminOpen, setAdminOpen] = useState(false);
@@ -26,10 +27,10 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
       }
     };
 
-    document.addEventListener('mousedown', handleClickOutside);
-    
+    document.addEventListener("mousedown", handleClickOutside);
+
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener("mousedown", handleClickOutside);
     };
   }, [isOpen, toggleSidebar]);
 
@@ -110,23 +111,23 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
   };
 
   const toggleAdmin = () => {
-    setAdminOpen(!adminOpen); 
+    setAdminOpen(!adminOpen);
   };
 
   const toggleDashboard = () => {
-    setDashboardOpen(!dashboardOpen); 
+    setDashboardOpen(!dashboardOpen);
   };
 
   const toggleStockWiseReport = () => {
-    setStockWiseReportOpen(!stockWiseReportOpen); 
+    setStockWiseReportOpen(!stockWiseReportOpen);
   };
 
   const toggleColorWise = () => {
-    setColorWiseOpen(!colorWiseOpen); 
+    setColorWiseOpen(!colorWiseOpen);
   };
 
   const toggleColorWiseSales = () => {
-    setColorWiseSalesOpen(!colorWiseSalesOpen); 
+    setColorWiseSalesOpen(!colorWiseSalesOpen);
   };
 
   const toggleColorWiseStock = () => {
@@ -170,8 +171,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
             <li
               className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
               onClick={toggleDashboard}
-              aria-haspopup="true"
-              aria-expanded={dashboardOpen}
             >
               <MdSpaceDashboard size={20} className="mt-3 mb-4 ml-2 mr-2" />
               <span className={`${isOpen ? "block" : "hidden"} ml-4`}>
@@ -190,6 +189,15 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
           )}
 
           <ul className="pl-8 ml-8">
+            {/* Home and AI Assistant -> RTPOS Dashboard (profile.jsx) */}
+            {dashboardOpen && isOpen && (
+              <li className="flex items-center p-2 mt-4 hover:bg-[#000000]">
+                <NavLink to={DASHBOARD_ROUTE} onClick={handleNavLinkClick} className="w-full">
+                  Home and AI Assistant
+                </NavLink>
+              </li>
+            )}
+
             {d_company?.toLowerCase() === "t" && dashboardOpen && isOpen && (
               <li className="flex items-center p-2 mt-4 hover:bg-[#000000]">
                 <NavLink to="/company-dashboard" onClick={handleNavLinkClick} className="w-full">
@@ -240,7 +248,7 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
 
             {d_sales_comparison?.toLowerCase() === "t" && dashboardOpen && isOpen && (
               <li className="flex items-center p-2 mt-4 hover:bg-[#000000]">
-                <NavLink to="/sales-comparison" onClick={handleNavLinkClick} className="w-full"> 
+                <NavLink to="/sales-comparison" onClick={handleNavLinkClick} className="w-full">
                   Sales Comparison
                 </NavLink>
               </li>
@@ -280,8 +288,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
             <li
               className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
               onClick={toggleStockWiseReport}
-              aria-haspopup="true"
-              aria-expanded={stockWiseReportOpen}
             >
               <FaCartFlatbed size={20} className="mt-3 mb-4 ml-2 mr-2" />
               <span className={`${isOpen ? "block" : "hidden"} ml-4`}>
@@ -356,8 +362,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
               <li
                 className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
                 onClick={toggleColorWise}
-                aria-haspopup="true"
-                aria-expanded={colorWiseOpen}
               >
                 <IoMdColorPalette size={20} className="mt-3 mb-4 ml-2 mr-2" />
                 <span className={`${isOpen ? "block" : "hidden"} ml-4`}>
@@ -384,8 +388,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
                     <li
                       className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
                       onClick={toggleColorWiseStock}
-                      aria-haspopup="true"
-                      aria-expanded={colorWiseStockOpen}
                     >
                       <span className="ml-4">Stock</span>
                       <FaChevronDown
@@ -445,8 +447,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
                     <li
                       className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
                       onClick={toggleColorWiseSales}
-                      aria-haspopup="true"
-                      aria-expanded={colorWiseSalesOpen}
                     >
                       <span className="ml-4">Sales</span>
                       <FaChevronDown
@@ -503,14 +503,12 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
           )}
 
           {/* Transaction */}
-          {((t_scan?.toLowerCase() === "t") ||
-            (t_stock_update?.toLowerCase() === "t") ||
-            (t_invoice?.toLowerCase() === "t")) && (
+          {(t_scan?.toLowerCase() === "t" ||
+            t_stock_update?.toLowerCase() === "t" ||
+            t_invoice?.toLowerCase() === "t") && (
             <li
               className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
               onClick={toggleReport}
-              aria-haspopup="true"
-              aria-expanded={transactionOpen}
             >
               <MdCalculate size={20} className="mt-3 mb-4 ml-2 mr-2" />
               <span className={`${isOpen ? "block" : "hidden"} ml-4`}>
@@ -561,8 +559,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
             <li
               className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
               onClick={toggleUserController}
-              aria-haspopup="true"
-              aria-expanded={userControllerOpen}
             >
               <FaUserShield size={20} className="mt-3 mb-4 ml-2 mr-2" />
               <span className={`${isOpen ? "block" : "hidden"} ml-4`}>
@@ -606,8 +602,6 @@ const Sidebar = ({ onToggle, isOpen, toggleSidebar }) => {
             <li
               className="flex items-center p-2 hover:bg-[#000000] cursor-pointer"
               onClick={toggleAdmin}
-              aria-haspopup="true"
-              aria-expanded={adminOpen}
             >
               <MdManageAccounts size={22} className="mt-3 mb-4 ml-2 mr-2" />
               <span className={`${isOpen ? "block" : "hidden"} ml-4`}>

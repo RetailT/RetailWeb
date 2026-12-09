@@ -1,7 +1,7 @@
 import { useEffect, useState, useContext, useRef } from "react";
 import Navbar from "../components/NavBar";
 import AiReportChat from "../components/AiReportChat";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { AuthContext } from "../AuthContext";
 import { jwtDecode } from "jwt-decode";
 import axios from "axios";
@@ -9,17 +9,12 @@ import {
   TrendingUp,
   TrendingDown,
   Minus,
-  Users,
-  Receipt,
   Wallet,
-  AlertTriangle,
   BarChart3,
-  Lightbulb,
   ChevronDown,
   LogOut,
   Mail,
   Building2,
-  PackageX,
   AlertCircle,
 } from "lucide-react";
 import {
@@ -27,9 +22,6 @@ import {
   Area,
   BarChart,
   Bar,
-  PieChart,
-  Pie,
-  Cell,
   XAxis,
   Tooltip,
   ResponsiveContainer,
@@ -37,6 +29,7 @@ import {
 
 const Dashboard = () => {
   const { authToken, logout } = useContext(AuthContext);
+  const location = useLocation();
   const [userDetails, setUserDetails] = useState(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const profileRef = useRef(null);
@@ -243,6 +236,7 @@ const Dashboard = () => {
     };
 
     loadDashboardData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
 
   // ---- Re-fetch top products when months change ----
@@ -251,41 +245,6 @@ const Dashboard = () => {
     fetchTopProducts(topProductsMonths);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topProductsMonths]);
-
-  // ---- Dummy data ----
-  const [stats] = useState({
-    customers: "1,250",
-    avgBillValue: "2,450",
-  });
-
-  const [customersTrend] = useState([
-    { v: 900 }, { v: 980 }, { v: 1020 }, { v: 1100 }, { v: 1150 }, { v: 1200 }, { v: 1250 },
-  ]);
-  const [avgBillTrend] = useState([
-    { v: 2100 }, { v: 2200 }, { v: 2150 }, { v: 2300 }, { v: 2380 }, { v: 2420 }, { v: 2450 },
-  ]);
-
-  const [aiAlerts] = useState([
-    { name: "Dead Stock", value: 12, color: "#ef4444" },
-    { name: "Slow Moving", value: 25, color: "#f59e0b" },
-    { name: "Fast Moving", value: 8, color: "#22c55e" },
-  ]);
-
-  const [salesForecast] = useState([
-    { label: "Tomorrow", value: 420, color: "#3b82f6" },
-    { label: "This Week", value: 2900, color: "#f97316" },
-  ]);
-
-  const [lowStockCount] = useState(15);
-  const [lowStockTrend] = useState([
-    { v: 8 }, { v: 10 }, { v: 9 }, { v: 12 }, { v: 11 }, { v: 14 }, { v: 15 },
-  ]);
-
-  const [aiRecommendations] = useState([
-    "Reorder Coca Cola 1L",
-    "Clear ABC Soap (No sales 45 days)",
-    "Increase stock of Anchor 400g",
-  ]);
 
   // ---- Decode user details from token ----
   useEffect(() => {
@@ -314,6 +273,18 @@ const Dashboard = () => {
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  // ---- Scroll to AI Assistant when URL has #ai-assistant ----
+  useEffect(() => {
+    if (!pageLoading && location.hash === "#ai-assistant") {
+      const timer = setTimeout(() => {
+        document
+          .getElementById("ai-assistant")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [pageLoading, location.hash]);
 
   // ---- Auth check ----
   if (!authToken) {
@@ -356,9 +327,9 @@ const Dashboard = () => {
             <div className="relative" ref={profileRef}>
               <button
                 onClick={() => setShowProfileMenu((prev) => !prev)}
-                className="flex items-center gap-2 py-2 pl-2 pr-4 transition rounded-full border border-gray-200 hover:border-orange-300 hover:bg-orange-50"
+                className="flex items-center gap-2 py-2 pl-2 pr-4 transition border border-gray-200 rounded-full hover:border-orange-300 hover:bg-orange-50"
               >
-                <div className="flex items-center justify-center w-9 h-9 text-sm font-bold text-white rounded-full shadow-inner bg-gradient-to-br from-orange-500 to-orange-600 sm:w-10 sm:h-10">
+                <div className="flex items-center justify-center text-sm font-bold text-white rounded-full shadow-inner w-9 h-9 bg-gradient-to-br from-orange-500 to-orange-600 sm:w-10 sm:h-10">
                   {userDetails.username?.charAt(0).toUpperCase()}
                 </div>
                 <span className="hidden text-sm font-semibold text-gray-700 sm:block">
@@ -486,7 +457,7 @@ const Dashboard = () => {
               <p className="py-8 text-sm text-center text-gray-400">No sales data for this period.</p>
             ) : (
               <>
-                <div className="w-full mb-6 h-32">
+                <div className="w-full h-32 mb-6">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={branchPerformance} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
                       <XAxis dataKey="branchName" tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} />
@@ -535,18 +506,11 @@ const Dashboard = () => {
                 onChange={(e) => setTopProductsMonths(Number(e.target.value))}
                 className="px-3 py-1.5 text-xs font-semibold text-gray-600 bg-white border border-gray-200 rounded-lg outline-none cursor-pointer hover:border-orange-300"
               >
-                <option value={1}>Last 1 Month</option>
-                <option value={2}>Last 2 Months</option>
-                <option value={3}>Last 3 Months</option>
-                <option value={4}>Last 4 Months</option>
-                <option value={5}>Last 5 Months</option>
-                <option value={6}>Last 6 Months</option>
-                <option value={7}>Last 7 Months</option>
-                <option value={8}>Last 8 Months</option>
-                <option value={9}>Last 9 Months</option>
-                <option value={10}>Last 10 Months</option>
-                <option value={11}>Last 11 Months</option>
-                <option value={12}>Last 12 Months</option>
+                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                  <option key={m} value={m}>
+                    Last {m} {m === 1 ? "Month" : "Months"}
+                  </option>
+                ))}
               </select>
             }
           >
@@ -563,7 +527,7 @@ const Dashboard = () => {
               <p className="py-8 text-sm text-center text-gray-400">No sales data for this period.</p>
             ) : (
               <>
-                <div className="w-full mb-6 h-32">
+                <div className="w-full h-32 mb-6">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={topProducts} margin={{ top: 5, right: 10, left: -10, bottom: 30 }}>
                       <XAxis
@@ -605,8 +569,10 @@ const Dashboard = () => {
             )}
           </Panel>
 
-          {/* AI Report Assistant */}
-          <AiReportChat authToken={authToken} />
+          {/* AI Report Assistant (Sidebar "AI Assistant" link scrolls here) */}
+          <div id="ai-assistant" className="scroll-mt-40">
+            <AiReportChat authToken={authToken} />
+          </div>
         </div>
       </div>
     </div>
@@ -786,7 +752,7 @@ const Panel = ({ title, subtitle, icon, headerRight, children }) => (
 
 // ---- TableWrapper Component ----
 const TableWrapper = ({ headers, rows }) => (
-  <div className="overflow-x-auto -mx-5 sm:mx-0">
+  <div className="-mx-5 overflow-x-auto sm:mx-0">
     <table className="w-full text-sm text-left min-w-[500px]">
       <thead>
         <tr className="border-b border-gray-100">
