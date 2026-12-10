@@ -33,79 +33,43 @@ const INTRO = {
 const DIM_LABEL = {
   branch: "Branch",
   product: "Product",
+  type: "Sale Type",
   day: "Date",
   month: "Month",
   hour: "Hour",
 };
 
+const NOT_RECORDED = "-";
+
 const fmtMoney = (n) =>
   Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtQty = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const fmtByType = (type, v) => (type === "qty" ? fmtQty(v) : fmtMoney(v));
 
-// ---- which table columns to show ----
-const getColumns = (report) =>
-  report.mode === "product"
-    ? [
-        { key: "netSales", label: "Net Sales", fmt: fmtMoney, strong: true },
-        { key: "grossSales", label: "Gross", fmt: fmtMoney },
-        { key: "itemDiscount", label: "Discount", fmt: fmtMoney },
-        { key: "returnAmount", label: "Returns", fmt: fmtMoney, red: true },
-        { key: "netQty", label: "Net Qty", fmt: fmtQty },
-      ]
-    : [
-        { key: "netSales", label: "Net Sales", fmt: fmtMoney, strong: true },
-        { key: "grossSales", label: "Gross", fmt: fmtMoney },
-        { key: "totalDiscount", label: "Discount", fmt: fmtMoney },
-        { key: "returnAmount", label: "Returns", fmt: fmtMoney, red: true },
-        { key: "cashSales", label: "Cash", fmt: fmtMoney },
-        { key: "cardSales", label: "Card", fmt: fmtMoney },
-        { key: "nonCashSales", label: "Non-cash", fmt: fmtMoney },
-      ];
-
-// ---- summary figures (totals) ----
-// Core items are always shown. Optional ones only when they are not zero.
-const getSummaryItems = (report) => {
-  const t = report.totals;
-  if (report.mode === "product") {
-    return [
-      { label: "Net Sales (Rs.)", value: fmtMoney(t.netSales) },
-      { label: "Gross Sales (Rs.)", value: fmtMoney(t.grossSales) },
-      { label: "Item Discount (Rs.)", value: fmtMoney(t.itemDiscount) },
-      { label: "Returns (Rs.)", value: fmtMoney(t.returnAmount) },
-      { label: "Net Qty", value: fmtQty(t.netQty) },
-      { label: "Returned Qty", value: fmtQty(t.returnQty) },
-    ];
-  }
-
-  const core = [
-    { label: "Net Sales (Rs.)", value: fmtMoney(t.netSales) },
-    { label: "Gross Sales (Rs.)", value: fmtMoney(t.grossSales) },
-    { label: "Item Discount (Rs.)", value: fmtMoney(t.itemDiscount) },
-    { label: "Subtotal Discount (Rs.)", value: fmtMoney(t.subDiscount) },
-    { label: `Returns (Rs.) [${fmtQty(t.returnCount)}]`, value: fmtMoney(t.returnAmount) },
-    { label: "Cash Sales (Rs.)", value: fmtMoney(t.cashSales) },
-    { label: "Card Sales (Rs.)", value: fmtMoney(t.cardSales) },
-    { label: "Non-cash Sales (Rs.)", value: fmtMoney(t.nonCashSales) },
-  ];
-  const optional = [
-    ["Gift Voucher Sales (Rs.)", t.giftVoucherSales],
-    ["Credit Note (Rs.)", t.creditNote],
-    ["Advance (Rs.)", t.advance],
-    ["VAT (Rs.)", t.vat],
-    ["NBT (Rs.)", t.nbt],
-    ["Service Charge (Rs.)", t.serviceCharge],
-    ["Bank Charge (Rs.)", t.bankCharge],
-    ["Round Up (Rs.)", t.roundUp],
-    ["Customer Payments (Rs.)", t.customerPayment],
-    ["  - in Cash (Rs.)", t.customerCashPayment],
-    ["  - Credit (Rs.)", t.customerCreditPayment],
-    ["Paid Out (Rs.)", t.paidOut],
-  ]
-    .filter(([, v]) => Number(v || 0) !== 0)
-    .map(([label, v]) => ({ label: label.trim(), value: fmtMoney(v) }));
-
-  return [...core, ...optional, { label: "Net Qty", value: fmtQty(t.netQty) }];
+// Payment figures (cash / card / non-cash) are not reliable when a period has no
+// payment records, so we show "-" for those instead of a misleading number.
+const metricValue = (m, source) => {
+  if (m.payment && Number(source?.paymentRows) === 0) return NOT_RECORDED;
+  return fmtByType(m.type, source?.[m.field]);
 };
+
+const paymentMissing = (report) =>
+  report.metrics.some((m) => m.payment) &&
+  (Number(report.totals?.paymentRows) === 0 ||
+    report.rows.some((r) => Number(r.paymentRows) === 0));
+
+// ---- table columns = only the metrics chosen for this question ----
+const getColumns = (report) => report.metrics;
+
+// ---- summary figures (totals) = only the chosen metrics ----
+const getSummaryItems = (report) =>
+  report.metrics.map((m) => {
+    let label = m.type === "money" ? `${m.label} (Rs.)` : m.label;
+    if (m.key === "returns" && report.totals?.returnCount !== undefined) {
+      label = `${m.label} (Rs.) [${fmtQty(report.totals.returnCount)}]`;
+    }
+    return { label, value: metricValue(m, report.totals), key: m.key };
+  });
 
 const periodText = (report) =>
   report.startDate === report.endDate ? report.startDate : `${report.startDate} to ${report.endDate}`;
@@ -125,7 +89,8 @@ const isTopLimited = (report) =>
 
 // ---- PDF export ----
 const downloadPdf = (report) => {
-  const landscape = report.mode !== "product" && report.dimension !== "none";
+  const cols = getColumns(report);
+  const landscape = report.dimension !== "none" && cols.length > 4;
   const doc = new jsPDF({ orientation: landscape ? "landscape" : "portrait", unit: "pt", format: "a4" });
   const margin = 40;
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -184,13 +149,12 @@ const downloadPdf = (report) => {
       doc.setTextColor(107, 114, 128);
       doc.text("No sales data for this period.", margin, y + 14);
     } else {
-      const cols = getColumns(report);
       const hasCode = report.rows.some((r) => r.code);
       const head = [[DIM_LABEL[report.dimension] || "Item", ...(hasCode ? ["Code"] : []), ...cols.map((c) => c.label)]];
       const body = report.rows.map((r) => [
         r.label || "",
         ...(hasCode ? [r.code || ""] : []),
-        ...cols.map((c) => c.fmt(r[c.key])),
+        ...cols.map((c) => metricValue(c, r)),
       ]);
 
       const firstNumericCol = hasCode ? 2 : 1;
@@ -221,12 +185,11 @@ const downloadPdf = (report) => {
     doc.setTextColor(156, 163, 175);
     doc.text(`RTPOS AI Report Assistant | Generated ${generated}`, margin, pageHeight - 25);
     doc.text(`Page ${i} of ${pages}`, pageWidth - margin, pageHeight - 25, { align: "right" });
-    if (i === pages && isTopLimited(report)) {
-      doc.text(
-        `Showing the top ${report.topN}. Totals above include all rows.`,
-        margin,
-        pageHeight - 38
-      );
+    if (i === pages) {
+      const notes = [];
+      if (isTopLimited(report)) notes.push(`Showing the top ${report.topN}. Totals above include all rows.`);
+      if (paymentMissing(report)) notes.push(`"${NOT_RECORDED}" = payment details not recorded.`);
+      if (notes.length) doc.text(notes.join("  "), margin, pageHeight - 38);
     }
   }
 
@@ -235,17 +198,20 @@ const downloadPdf = (report) => {
 };
 
 // ---- One report (totals + table) ----
+const HEADLINE_STYLES = [
+  { bg: "bg-orange-50", text: "text-orange-600" },
+  { bg: "bg-emerald-50", text: "text-emerald-600" },
+  { bg: "bg-red-50", text: "text-red-500" },
+];
+
 const ReportCard = ({ report }) => {
   const hasCode = report.rows.some((r) => r.code);
   const cols = getColumns(report);
   const items = getSummaryItems(report);
   const headline = items.slice(0, 3);
   const rest = items.slice(3);
-  const headlineStyles = [
-    { bg: "bg-orange-50", text: "text-orange-600" },
-    { bg: "bg-emerald-50", text: "text-emerald-600" },
-    { bg: "bg-red-50", text: "text-red-500" },
-  ];
+  const headlineGrid =
+    headline.length === 1 ? "grid-cols-1" : headline.length === 2 ? "grid-cols-2" : "grid-cols-3";
 
   return (
     <div className="mt-3 overflow-hidden bg-white border border-gray-200 rounded-xl">
@@ -265,37 +231,39 @@ const ReportCard = ({ report }) => {
         </button>
       </div>
 
-      {/* Headline figures */}
-      <div className="grid grid-cols-3 gap-3 p-4 pb-2">
+      {/* Headline figures (only the metrics asked for) */}
+      <div className={`grid gap-3 p-4 ${rest.length ? "pb-2" : ""} ${headlineGrid}`}>
         {headline.map((it, i) => (
-          <div key={it.label} className={`p-3 rounded-lg ${headlineStyles[i].bg}`}>
+          <div key={it.key} className={`p-3 rounded-lg ${HEADLINE_STYLES[i].bg}`}>
             <p className="text-[11px] font-medium text-gray-400">{it.label}</p>
-            <p className={`text-sm font-extrabold sm:text-base ${headlineStyles[i].text}`}>
+            <p className={`text-sm font-extrabold sm:text-base ${HEADLINE_STYLES[i].text}`}>
               {it.value}
             </p>
           </div>
         ))}
       </div>
 
-      {/* Other figures */}
-      <div className="grid grid-cols-2 gap-x-6 gap-y-1 px-4 pb-4 sm:grid-cols-3">
-        {rest.map((it) => (
-          <div
-            key={it.label}
-            className="flex items-center justify-between py-1 text-xs border-b border-gray-50"
-          >
-            <span className="text-gray-400">{it.label}</span>
-            <span className="font-semibold text-gray-700">{it.value}</span>
-          </div>
-        ))}
-      </div>
+      {/* Other requested figures */}
+      {rest.length > 0 && (
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 px-4 pb-4 sm:grid-cols-3">
+          {rest.map((it) => (
+            <div
+              key={it.key}
+              className="flex items-center justify-between py-1 text-xs border-b border-gray-50"
+            >
+              <span className="text-gray-400">{it.label}</span>
+              <span className="font-semibold text-gray-700">{it.value}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {report.dimension !== "none" && (
         <div className="px-4 pb-4 overflow-x-auto">
           {report.rows.length === 0 ? (
             <p className="py-4 text-sm text-center text-gray-400">No sales data for this period.</p>
           ) : (
-            <table className="w-full text-xs text-left min-w-[480px]">
+            <table className="w-full text-xs text-left min-w-[320px]">
               <thead>
                 <tr className="border-b border-gray-100">
                   <th className="py-2 pr-3 font-semibold text-gray-400 whitespace-nowrap">
@@ -320,18 +288,18 @@ const ReportCard = ({ report }) => {
                         <span className="block text-[10px] text-gray-400">{r.code}</span>
                       )}
                     </td>
-                    {cols.map((c) => (
+                    {cols.map((c, ci) => (
                       <td
                         key={c.key}
                         className={`py-2 pr-3 text-right whitespace-nowrap ${
-                          c.strong
+                          ci === 0
                             ? "font-semibold text-gray-800"
-                            : c.red
+                            : c.key === "returns"
                             ? "text-red-400"
                             : "text-gray-500"
                         }`}
                       >
-                        {c.fmt(r[c.key])}
+                        {metricValue(c, r)}
                       </td>
                     ))}
                   </tr>
@@ -344,13 +312,19 @@ const ReportCard = ({ report }) => {
               Showing the top {report.topN}. Totals above include all rows.
             </p>
           )}
-          {report.mode === "product" && (
-            <p className="pt-1 text-[11px] text-gray-400">
-              Product figures are item-level. Subtotal discounts, taxes and payments are not
-              recorded per product.
-            </p>
-          )}
         </div>
+      )}
+
+      {paymentMissing(report) && (
+        <p className="px-4 pb-3 text-[11px] text-gray-400">
+          "{NOT_RECORDED}" means payment details (cash / card) are not recorded for that period.
+        </p>
+      )}
+      {report.mode === "product" && (
+        <p className="px-4 pb-3 text-[11px] text-gray-400">
+          These are item-level figures. Subtotal discounts, taxes and payments are not recorded
+          per item.
+        </p>
       )}
     </div>
   );
