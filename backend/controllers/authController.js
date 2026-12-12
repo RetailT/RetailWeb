@@ -10656,6 +10656,63 @@ exports.resetDatabaseConnection = async (req, res) => {
       console.log("tb_SERVER_DETAILS updated", serverResult.rowsAffected);
     }
     // Case 3: Valid customerID and newCustomerID, but they are not equal
+    
+    // else if (
+    //   isValidCustomerID &&
+    //   isValidNewCustomerID &&
+    //   parsedCustomerID !== parsedNewCustomerID
+    // ) {
+    //   console.log(
+    //     "Executing Case 3 - Update tb_USERS and tb_SERVER_DETAILS (new CUSTOMERID)",
+    //   );
+
+    //   const userRequest = new mssql.Request(transaction);
+    //   userRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
+    //   userRequest.input(
+    //     "trimmedPort",
+    //     mssql.VarChar(10),
+    //     String(trimmedPort || ""),
+    //   );
+    //   userRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
+    //   userRequest.input("trimmedName", mssql.VarChar(50), trimmedName);
+
+    //   userResult = await userRequest.query(`
+    //     UPDATE tb_USERS 
+    //     SET ip_address = @trimmedIP, port = @trimmedPort, CUSTOMERID = @newCustomerID
+    //     WHERE username = @trimmedName;
+    //   `);
+
+    //   console.log("tb_USERS updated", userResult.rowsAffected);
+
+    //   const serverRequest = new mssql.Request(transaction);
+    //   serverRequest.input("companyName", mssql.NVarChar(50), companyName || "");
+    //   serverRequest.input("trimmedIP", mssql.NVarChar(50), trimmedIP || "");
+    //   serverRequest.input("trimmedPort", mssql.Int, trimmedPort || 0);
+    //   serverRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
+    //   serverRequest.input(
+    //     "startDate",
+    //     mssql.Date,
+    //     startDate ? new Date(startDate) : null,
+    //   );
+    //   serverRequest.input(
+    //     "endDate",
+    //     mssql.Date,
+    //     endDate ? new Date(endDate) : null,
+    //   );
+    //   serverRequest.input("customerID", mssql.Int, parsedCustomerID);
+
+    //   serverResult = await serverRequest.query(`
+    //     UPDATE tb_SERVER_DETAILS 
+    //     SET COMPANY_NAME = @companyName, SERVERIP = @trimmedIP, PORTNO = @trimmedPort, CUSTOMERID = @newCustomerID, 
+    //         START_DATE = @startDate, END_DATE = @endDate
+    //     WHERE CUSTOMERID = @customerID;
+    //   `);
+
+    //   console.log("tb_SERVER_DETAILS updated", serverResult.rowsAffected);
+    // } else {
+    //   throw new Error("Invalid customerID or newCustomerID");
+    // }
+
     else if (
       isValidCustomerID &&
       isValidNewCustomerID &&
@@ -10667,11 +10724,7 @@ exports.resetDatabaseConnection = async (req, res) => {
 
       const userRequest = new mssql.Request(transaction);
       userRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
-      userRequest.input(
-        "trimmedPort",
-        mssql.VarChar(10),
-        String(trimmedPort || ""),
-      );
+      userRequest.input("trimmedPort", mssql.VarChar(10), String(trimmedPort || ""));
       userRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
       userRequest.input("trimmedName", mssql.VarChar(50), trimmedName);
 
@@ -10688,16 +10741,8 @@ exports.resetDatabaseConnection = async (req, res) => {
       serverRequest.input("trimmedIP", mssql.NVarChar(50), trimmedIP || "");
       serverRequest.input("trimmedPort", mssql.Int, trimmedPort || 0);
       serverRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
-      serverRequest.input(
-        "startDate",
-        mssql.Date,
-        startDate ? new Date(startDate) : null,
-      );
-      serverRequest.input(
-        "endDate",
-        mssql.Date,
-        endDate ? new Date(endDate) : null,
-      );
+      serverRequest.input("startDate", mssql.Date, startDate ? new Date(startDate) : null);
+      serverRequest.input("endDate", mssql.Date, endDate ? new Date(endDate) : null);
       serverRequest.input("customerID", mssql.Int, parsedCustomerID);
 
       serverResult = await serverRequest.query(`
@@ -10708,6 +10753,21 @@ exports.resetDatabaseConnection = async (req, res) => {
       `);
 
       console.log("tb_SERVER_DETAILS updated", serverResult.rowsAffected);
+
+      // Also link the other users of the same company to the new CUSTOMERID
+      if (serverResult.rowsAffected[0] > 0) {
+        const relinkRequest = new mssql.Request(transaction);
+        relinkRequest.input("oldCustomerID", mssql.Int, parsedCustomerID);
+        relinkRequest.input("newCustomerID", mssql.Int, parsedNewCustomerID);
+        relinkRequest.input("trimmedIP", mssql.VarChar(100), trimmedIP || "");
+        relinkRequest.input("trimmedPort", mssql.VarChar(10), String(trimmedPort || ""));
+
+        await relinkRequest.query(`
+          UPDATE tb_USERS
+          SET CUSTOMERID = @newCustomerID, ip_address = @trimmedIP, port = @trimmedPort
+          WHERE CUSTOMERID = @oldCustomerID;
+        `);
+      }
     } else {
       throw new Error("Invalid customerID or newCustomerID");
     }
