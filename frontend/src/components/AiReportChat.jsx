@@ -12,6 +12,8 @@ import {
   Bot,
   Loader2,
   AlertCircle,
+  Mic,
+  Square,
 } from "lucide-react";
 
 const SUGGESTIONS = [
@@ -27,8 +29,29 @@ const INTRO = {
   role: "assistant",
   intro: true,
   content:
-    "Hi! I can generate sales reports for you. Ask in plain English (or Sinhala), for example by branch, product, day, month or hour. I can also show discounts, returns, VAT/NBT, and cash / card / non-cash sales.",
+    "Hi! I can generate sales reports for you. Type or speak in plain English (or Sinhala), for example by branch, product, day, month or hour. I can also show discounts, returns, VAT/NBT, and cash / card / non-cash sales.",
 };
+
+// ---- Voice input (browser Web Speech API: Chrome, Edge, Safari) ----
+const SpeechRecognition =
+  typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+const VOICE_LANGS = [
+  { code: "en-US", label: "English" },
+  { code: "si-LK", label: "සිංහල" },
+  { code: "ta-LK", label: "தமிழ்" },
+];
+
+const VOICE_ERRORS = {
+  "not-allowed": "Microphone is blocked. Allow it in your browser's site settings and try again.",
+  "service-not-allowed": "Voice input is not allowed on this browser or device.",
+  "no-speech": "I didn't hear anything. Tap the mic and speak again.",
+  "audio-capture": "No microphone was found.",
+  network: "Voice input needs an internet connection.",
+  "language-not-supported": "This browser does not support the selected voice language.",
+};
+
+const SILENCE_MS = 5000; // auto send after this much silence
 
 const DIM_LABEL = {
   branch: "Branch",
@@ -87,31 +110,35 @@ const isTopLimited = (report) =>
   report.rows.length >= report.topN &&
   (report.dimension === "product" || report.dimension === "branch");
 
-// ---- PDF export ----
-const downloadPdf = (report) => {
+// ---- PDF export: all reports of one answer go into ONE file ----
+const drawReport = (doc, report, top) => {
   const cols = getColumns(report);
-  const landscape = report.dimension !== "none" && cols.length > 4;
-  const doc = new jsPDF({ orientation: landscape ? "landscape" : "portrait", unit: "pt", format: "a4" });
   const margin = 40;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
+  // start on a new page if there is not enough room left for this section
+  if (top > pageHeight - 190) {
+    doc.addPage();
+    top = 50;
+  }
+
   // Header
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(18);
+  doc.setFontSize(15);
   doc.setTextColor(17, 24, 39);
-  doc.text(report.title, margin, 50);
+  doc.text(report.title, margin, top);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10);
   doc.setTextColor(107, 114, 128);
-  doc.text(`Period: ${periodText(report)}`, margin, 70);
-  doc.text(filterText(report).replace(/\|/g, "  |  "), margin, 85, {
+  doc.text(`Period: ${periodText(report)}`, margin, top + 18);
+  doc.text(filterText(report).replace(/\|/g, "  |  "), margin, top + 32, {
     maxWidth: pageWidth - margin * 2,
   });
 
   doc.setDrawColor(229, 231, 235);
-  doc.line(margin, 100, pageWidth - margin, 100);
+  doc.line(margin, top + 45, pageWidth - margin, top + 45);
 
   // Summary (4 columns: label, value, label, value)
   const items = getSummaryItems(report);
@@ -126,7 +153,7 @@ const downloadPdf = (report) => {
   }
   autoTable(doc, {
     body: pairs,
-    startY: 108,
+    startY: top + 52,
     margin: { left: margin, right: margin },
     theme: "plain",
     styles: { font: "helvetica", fontSize: 9, cellPadding: 3, textColor: [55, 65, 81] },
@@ -138,7 +165,7 @@ const downloadPdf = (report) => {
     },
   });
 
-  let y = (doc.lastAutoTable?.finalY || 140) + 14;
+  let y = doc.lastAutoTable.finalY + 14;
   doc.line(margin, y - 6, pageWidth - margin, y - 6);
 
   // Table
@@ -148,6 +175,7 @@ const downloadPdf = (report) => {
       doc.setFontSize(11);
       doc.setTextColor(107, 114, 128);
       doc.text("No sales data for this period.", margin, y + 14);
+      y += 20;
     } else {
       const hasCode = report.rows.some((r) => r.code);
       const head = [[DIM_LABEL[report.dimension] || "Item", ...(hasCode ? ["Code"] : []), ...cols.map((c) => c.label)]];
@@ -172,8 +200,39 @@ const downloadPdf = (report) => {
         alternateRowStyles: { fillColor: [249, 250, 251] },
         columnStyles,
       });
+      y = doc.lastAutoTable.finalY + 6;
     }
   }
+
+  const notes = [];
+  if (isTopLimited(report)) notes.push(`Showing the top ${report.topN}. Totals above include all rows.`);
+  if (paymentMissing(report)) notes.push(`"${NOT_RECORDED}" = payment details not recorded.`);
+  if (notes.length) {
+    if (y + 12 > pageHeight - 40) {
+      doc.addPage();
+      y = 50;
+    }
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(156, 163, 175);
+    doc.text(notes.join("  "), margin, y + 8);
+    y += 14;
+  }
+
+  return y; // where this section ended
+};
+
+const downloadPdf = (reports) => {
+  const landscape = reports.some((r) => r.dimension !== "none" && r.metrics.length > 4);
+  const doc = new jsPDF({ orientation: landscape ? "landscape" : "portrait", unit: "pt", format: "a4" });
+  const margin = 40;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  let y = 50;
+  reports.forEach((report, i) => {
+    y = drawReport(doc, report, i === 0 ? y : y + 34);
+  });
 
   // Footer on every page
   const pages = doc.getNumberOfPages();
@@ -185,16 +244,12 @@ const downloadPdf = (report) => {
     doc.setTextColor(156, 163, 175);
     doc.text(`RTPOS AI Report Assistant | Generated ${generated}`, margin, pageHeight - 25);
     doc.text(`Page ${i} of ${pages}`, pageWidth - margin, pageHeight - 25, { align: "right" });
-    if (i === pages) {
-      const notes = [];
-      if (isTopLimited(report)) notes.push(`Showing the top ${report.topN}. Totals above include all rows.`);
-      if (paymentMissing(report)) notes.push(`"${NOT_RECORDED}" = payment details not recorded.`);
-      if (notes.length) doc.text(notes.join("  "), margin, pageHeight - 38);
-    }
   }
 
-  const fileName = `${report.title.replace(/[^a-z0-9]+/gi, "_").toLowerCase()}_${report.startDate}_${report.endDate}.pdf`;
-  doc.save(fileName);
+  const start = reports.map((r) => r.startDate).sort()[0];
+  const end = reports.map((r) => r.endDate).sort().pop();
+  const name = reports.length > 1 ? "sales_report" : reports[0].title;
+  doc.save(`${name.replace(/[^a-z0-9]+/gi, "_").toLowerCase()}_${start}_${end}.pdf`);
 };
 
 // ---- One report (totals + table) ----
@@ -204,7 +259,7 @@ const HEADLINE_STYLES = [
   { bg: "bg-red-50", text: "text-red-500" },
 ];
 
-const ReportCard = ({ report }) => {
+const ReportCard = ({ report, showPdf }) => {
   const hasCode = report.rows.some((r) => r.code);
   const cols = getColumns(report);
   const items = getSummaryItems(report);
@@ -222,13 +277,15 @@ const ReportCard = ({ report }) => {
             {periodText(report)} | {filterText(report)}
           </p>
         </div>
-        <button
-          onClick={() => downloadPdf(report)}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-600 transition bg-white border border-gray-200 rounded-lg shrink-0 hover:border-orange-300 hover:text-orange-600"
-        >
-          <Download className="w-3.5 h-3.5" />
-          PDF
-        </button>
+        {showPdf && (
+          <button
+            onClick={() => downloadPdf([report])}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-600 transition bg-white border border-gray-200 rounded-lg shrink-0 hover:border-orange-300 hover:text-orange-600"
+          >
+            <Download className="w-3.5 h-3.5" />
+            PDF
+          </button>
+        )}
       </div>
 
       {/* Headline figures (only the metrics asked for) */}
@@ -263,7 +320,7 @@ const ReportCard = ({ report }) => {
           {report.rows.length === 0 ? (
             <p className="py-4 text-sm text-center text-gray-400">No sales data for this period.</p>
           ) : (
-            <table className="w-full text-xs text-left min-w-[320px]">
+            <table className={`w-full text-xs text-left ${cols.length > 2 ? "min-w-[320px]" : ""}`}>
               <thead>
                 <tr className="border-b border-gray-100">
                   <th className="py-2 pr-3 font-semibold text-gray-400 whitespace-nowrap">
@@ -335,8 +392,17 @@ const AiReportChat = ({ authToken }) => {
   const [messages, setMessages] = useState([INTRO]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceLang, setVoiceLang] = useState("en-US");
+  const [voiceError, setVoiceError] = useState("");
+  const [fromVoice, setFromVoice] = useState(false); // shows the "check before sending" hint
   const scrollRef = useRef(null);
   const idRef = useRef(1);
+  const inputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const stopRef = useRef(false); // true once the user taps stop
+  const silenceRef = useRef(null); // running 5 second silence timer
+  const sendRef = useRef(null); // always points to the latest sendMessage
 
   // keep the chat box scrolled to the newest message (without scrolling the whole page)
   useEffect(() => {
@@ -344,9 +410,126 @@ const AiReportChat = ({ authToken }) => {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, loading]);
 
+  // grow the text box with its content, so words are never cut off
+  useEffect(() => {
+    const resize = () => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      const needed = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+      el.style.height = `${Math.min(needed, 128)}px`;
+      el.style.overflowY = needed > 128 ? "auto" : "hidden";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [input]);
+
+  // stops listening immediately (the text already in the box is kept)
+  const cancelVoice = () => {
+    clearTimeout(silenceRef.current);
+    silenceRef.current = null;
+    const r = recognitionRef.current;
+    if (!r) return;
+    r.onresult = r.onerror = r.onend = null;
+    r.abort();
+    recognitionRef.current = null;
+    setListening(false);
+  };
+
+  // stop the microphone if the component is closed
+  useEffect(
+    () => () => {
+      clearTimeout(silenceRef.current);
+      const r = recognitionRef.current;
+      if (!r) return;
+      r.onresult = r.onerror = r.onend = null;
+      r.abort();
+    },
+    []
+  );
+
+  // every new word restarts the countdown; when it runs out, the message is sent
+  const startSilenceTimer = (text) => {
+    clearTimeout(silenceRef.current);
+    silenceRef.current = setTimeout(() => {
+      cancelVoice();
+      sendRef.current(text);
+    }, SILENCE_MS);
+  };
+
+  // Listens for one phrase. After a pause it starts again, keeping the earlier words.
+  // 5 seconds of silence sends the message; tapping stop keeps the text without sending.
+  const listen = (previousText) => {
+    const recognition = new SpeechRecognition();
+    recognition.lang = voiceLang;
+    recognition.interimResults = true; // show words while speaking
+    recognition.continuous = false; // "true" repeats words on some Android phones
+
+    let text = previousText;
+    let heard = false;
+    let failed = false;
+
+    recognition.onresult = (e) => {
+      heard = true;
+      const phrase = Array.from(e.results)
+        .map((result) => result[0].transcript)
+        .join("");
+      text = `${previousText} ${phrase}`.trim().slice(0, 500);
+      setInput(text);
+      if (!stopRef.current && text) startSilenceTimer(text);
+    };
+    recognition.onerror = (e) => {
+      // silence after some words is normal: keep waiting for the timer
+      if (e.error === "no-speech" && previousText) return;
+      failed = true;
+      if (e.error !== "aborted") {
+        clearTimeout(silenceRef.current); // never auto send after an error
+        silenceRef.current = null;
+        setVoiceError(VOICE_ERRORS[e.error] || "Voice input failed. Please try again.");
+      }
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      const waiting = heard || silenceRef.current;
+      if (waiting && !failed && !stopRef.current && text.length < 500) {
+        listen(text);
+      } else {
+        setListening(false);
+      }
+    };
+
+    try {
+      recognition.start();
+      recognitionRef.current = recognition;
+      setListening(true);
+    } catch (e) {
+      setListening(false);
+      setVoiceError("Couldn't start the microphone. Please try again.");
+    }
+  };
+
+  // mic button: start a new recording (replaces the old text), or stop the current one
+  const toggleVoice = () => {
+    if (recognitionRef.current) {
+      stopRef.current = true;
+      clearTimeout(silenceRef.current); // manual stop = do not auto send
+      silenceRef.current = null;
+      recognitionRef.current.stop();
+      return;
+    }
+    if (loading) return;
+    setVoiceError("");
+    stopRef.current = false;
+    setFromVoice(true);
+    listen("");
+  };
+
   const sendMessage = async (text) => {
     const question = (text ?? input).trim();
     if (!question || loading) return;
+    cancelVoice();
+    setVoiceError("");
 
     const history = messages
       .filter((m) => !m.intro && !m.error)
@@ -355,6 +538,7 @@ const AiReportChat = ({ authToken }) => {
 
     setMessages((prev) => [...prev, { id: idRef.current++, role: "user", content: question }]);
     setInput("");
+    setFromVoice(false);
     setLoading(true);
 
     try {
@@ -390,11 +574,21 @@ const AiReportChat = ({ authToken }) => {
     }
   };
 
+  sendRef.current = sendMessage;
+
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
     }
+  };
+
+  const clearChat = () => {
+    cancelVoice();
+    setInput("");
+    setVoiceError("");
+    setFromVoice(false);
+    setMessages([INTRO]);
   };
 
   // Show the AI assistant only to users who have the permission
@@ -407,12 +601,12 @@ const AiReportChat = ({ authToken }) => {
   if (!canUseAi) return null;
 
   return (
-    <div className="p-5 transition-all duration-200 bg-white border border-gray-100 shadow-lg rounded-2xl sm:p-7 hover:shadow-xl">
+    <div className="p-4 transition-all duration-200 bg-white border border-gray-100 shadow-lg rounded-2xl sm:p-7 hover:shadow-xl">
       {/* Header */}
-      <div className="flex items-center justify-between pb-4 mb-5 border-b border-gray-100">
-        <div>
+      <div className="flex items-center justify-between gap-2 pb-4 mb-5 border-b border-gray-100">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-orange-500" />
+            <Sparkles className="w-5 h-5 text-orange-500 shrink-0" />
             <h2 className="text-base font-bold text-gray-900 sm:text-lg">AI Report Chat Assistant</h2>
           </div>
           <p className="mt-1 ml-7 text-sm text-gray-400">
@@ -421,9 +615,9 @@ const AiReportChat = ({ authToken }) => {
         </div>
         {messages.length > 1 && (
           <button
-            onClick={() => setMessages([INTRO])}
+            onClick={clearChat}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-500 transition border border-gray-200 rounded-lg hover:border-red-200 hover:text-red-500 disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-500 transition border border-gray-200 rounded-lg shrink-0 hover:border-red-200 hover:text-red-500 disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Clear
@@ -434,7 +628,7 @@ const AiReportChat = ({ authToken }) => {
       {/* Messages */}
       <div
         ref={scrollRef}
-        className="h-[28rem] p-4 space-y-5 overflow-y-auto bg-gray-50 rounded-xl"
+        className="h-[28rem] p-3 sm:p-4 space-y-5 overflow-y-auto bg-gray-50 rounded-xl"
       >
         {messages.map((m) =>
           m.role === "user" ? (
@@ -466,8 +660,17 @@ const AiReportChat = ({ authToken }) => {
                   </div>
                 )}
                 {m.reports?.map((r, i) => (
-                  <ReportCard key={i} report={r} />
+                  <ReportCard key={i} report={r} showPdf={m.reports.length === 1} />
                 ))}
+                {m.reports?.length > 1 && (
+                  <button
+                    onClick={() => downloadPdf(m.reports)}
+                    className="flex items-center justify-center w-full gap-2 px-4 py-2.5 mt-3 text-sm font-semibold text-white transition shadow-md rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download one PDF ({m.reports.length} reports)
+                  </button>
+                )}
               </div>
             </div>
           )
@@ -502,26 +705,80 @@ const AiReportChat = ({ authToken }) => {
         </div>
       )}
 
-      {/* Input */}
-      <div className="flex items-end gap-2 mt-4">
+      {/* Input: stacked on mobile (full-width text box), one row on larger screens */}
+      <div className="flex flex-col gap-2 mt-4 sm:flex-row sm:items-end">
         <textarea
+          ref={inputRef}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            cancelVoice(); // typing takes over from the mic
+            setInput(e.target.value);
+            if (!e.target.value) setFromVoice(false);
+          }}
           onKeyDown={handleKeyDown}
           rows={1}
           maxLength={500}
-          placeholder="e.g. Show net sales by branch for last month"
-          className="flex-1 px-4 py-3 text-sm text-gray-700 bg-white border border-gray-200 outline-none resize-none rounded-xl focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
+          placeholder={listening ? "Listening..." : "Ask about your sales"}
+          aria-label="Your question"
+          className="w-full min-w-0 px-4 py-3 text-base leading-6 text-gray-700 bg-white border border-gray-200 outline-none resize-none sm:flex-1 sm:text-sm sm:leading-6 rounded-xl focus:border-orange-400 focus:ring-2 focus:ring-orange-100"
         />
-        <button
-          onClick={() => sendMessage()}
-          disabled={loading || !input.trim()}
-          className="flex items-center justify-center w-11 h-11 text-white transition shadow-md rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-          aria-label="Send"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+        <div className="flex items-center justify-end gap-2">
+          {SpeechRecognition && (
+            <>
+              <select
+                value={voiceLang}
+                onChange={(e) => setVoiceLang(e.target.value)}
+                disabled={listening}
+                aria-label="Voice language"
+                className="px-2 mr-auto text-xs text-gray-600 bg-white border border-gray-200 outline-none h-11 rounded-xl focus:border-orange-400 sm:mr-0 disabled:opacity-50"
+              >
+                {VOICE_LANGS.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={toggleVoice}
+                disabled={loading}
+                aria-label={listening ? "Stop listening" : "Speak your question"}
+                title={listening ? "Stop listening" : "Speak your question"}
+                className={`flex items-center justify-center w-11 h-11 transition border rounded-xl shrink-0 disabled:opacity-40 ${
+                  listening
+                    ? "bg-red-500 border-red-500 text-white animate-pulse"
+                    : "bg-white border-gray-200 text-gray-600 hover:border-orange-300 hover:text-orange-600"
+                }`}
+              >
+                {listening ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => sendMessage()}
+            disabled={loading || !input.trim()}
+            className="flex items-center justify-center text-white transition shadow-md w-11 h-11 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+            aria-label="Send"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        </div>
       </div>
+
+      {fromVoice && input && !voiceError && (
+        <p className="mt-2 text-xs text-gray-500">
+          {listening
+            ? "Listening... sends after 5 seconds of silence. Tap stop to check the text first."
+            : "Check the text and edit it if needed, then tap Send. Tap the mic to say it again."}
+        </p>
+      )}
+
+      {voiceError && (
+        <p role="alert" className="mt-2 text-xs text-red-500">
+          {voiceError}
+        </p>
+      )}
     </div>
   );
 };
